@@ -427,6 +427,16 @@
         const weekKeys = Object.keys(mObj.weeks).sort().reverse();
         const weeksHtml = weekKeys.map((wKey, wIdx) => {
           const wObj = mObj.weeks[wKey];
+          // ترتيب بطاقات الأسبوع حسب أيام الدراسة: الأحد ثم الاثنين ثم الثلاثاء ثم الأربعاء ثم الخميس.
+          // ويُستخدم التاريخ كفاصل احتياطي عند تكرار يوم الأسبوع.
+          wObj.items.sort((a, b) => {
+            const aDate = new Date((a.dayKey || '') + 'T12:00:00');
+            const bDate = new Date((b.dayKey || '') + 'T12:00:00');
+            const aDay = isNaN(aDate.getTime()) ? 7 : aDate.getDay();
+            const bDay = isNaN(bDate.getTime()) ? 7 : bDate.getDay();
+            const order = [0, 1, 2, 3, 4, 5, 6];
+            return (order.indexOf(aDay) - order.indexOf(bDay)) || String(a.dayKey || '').localeCompare(String(b.dayKey || ''));
+          });
           const wRows = wObj.items.map((h) => {
             const r = h.rec, m = h.metrics;
             const present = r.status === 'present';
