@@ -430,7 +430,7 @@
           const wRows = wObj.items.map((h) => {
             const r = h.rec, m = h.metrics;
             return `
-              <tr class="text-[11px] border-t border-slate-100 hover:bg-slate-50/70">
+              <tr dir="rtl" style="direction:rtl" class="text-[11px] border-t border-slate-100 hover:bg-slate-50/70">
                 <td class="px-3 py-2.5 font-semibold text-slate-700 leading-snug">${escapeHtml(h.dayLabel)}</td>
                 <td class="px-2 py-2.5 text-center">${r.status === 'present' ? '<span class="rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 font-bold">حاضر</span>' : `<span class="rounded-md bg-rose-50 text-rose-700 border border-rose-200 px-2 py-0.5 font-bold">${escapeHtml(r.leaveLabel || 'غياب')}</span>`}</td>
                 <td class="px-2 py-2.5 text-center tabular-nums font-bold text-emerald-800">${r.status === 'present' ? (r.checkIn || '-') : '-'}</td>
@@ -459,11 +459,21 @@
                 </div>
               </summary>
               <div class="overflow-x-auto border-t border-slate-200">
-                <table class="w-full min-w-[620px] text-right">
+                <table dir="rtl" style="direction:rtl;table-layout:fixed;border-collapse:collapse;width:100%;min-width:760px" class="w-full min-w-[760px] text-right">
+                  <colgroup>
+                    <col style="width:18%">
+                    <col style="width:10%">
+                    <col style="width:10%">
+                    <col style="width:10%">
+                    <col style="width:10%">
+                    <col style="width:12%">
+                    <col style="width:16%">
+                    <col style="width:14%">
+                  </colgroup>
                   <thead class="bg-slate-100/70 text-[10px] text-slate-600 font-bold">
                     <tr>
-                      <th class="px-3 py-2">اليوم / التاريخ</th>
-                      <th class="px-2 py-2 text-center">الحالة</th>
+                      <th dir="rtl" style="direction:rtl" class="px-3 py-2">اليوم / التاريخ</th>
+                      <th dir="rtl" style="direction:rtl" class="px-2 py-2 text-center">الحالة</th>
                       <th class="px-2 py-2 text-center">حضور</th>
                       <th class="px-2 py-2 text-center">انصراف</th>
                       <th class="px-2 py-2 text-center">تأخر</th>
@@ -648,81 +658,5 @@
 
     initCloud();
   </script>
-
-<style id="teacher-timing-alignment-fix">
-  .timings-table, .records-table, table.attendance-table, #timingsTable, #recordsTable, table {
-    width: 100%;
-    border-collapse: collapse;
-    table-layout: fixed;
-    direction: rtl;
-  }
-  .timings-table th, .timings-table td,
-  .records-table th, .records-table td,
-  table th, table td {
-    text-align: center !important;
-    vertical-align: middle !important;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 8px 6px;
-    box-sizing: border-box;
-  }
-  .timing-cell, .time-badge, [data-col] {
-    display: inline-block;
-    min-width: 56px;
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-  }
-</style>
-<script>
-(function() {
-  const EXPECTED_HEADERS = ['التاريخ', 'الدخول', 'الخروج', 'التأخر', 'الانصراف المبكر', 'الاستئذان', 'الحالة'];
-  function normalizeCellValue(val) {
-    if (val === undefined || val === null) return '—';
-    const s = String(val).trim();
-    return s === '' || s === 'null' || s === 'undefined' ? '—' : s;
-  }
-  function alignTables() {
-    document.querySelectorAll('table').forEach(table => {
-      const thead = table.querySelector('thead');
-      const tbody = table.querySelector('tbody');
-      if (!thead || !tbody) return;
-      const ths = Array.from(thead.querySelectorAll('th'));
-      if (!ths.length) return;
-      const colCount = ths.length;
-      table.style.tableLayout = 'fixed';
-      table.style.direction = 'rtl';
-      ths.forEach(th => {
-        th.style.textAlign = 'center';
-        th.style.whiteSpace = 'nowrap';
-      });
-      Array.from(tbody.querySelectorAll('tr')).forEach(tr => {
-        const tds = Array.from(tr.children).filter(el => el.tagName === 'TD' || el.tagName === 'TH');
-        if (tds.length === 1 && tds[0].hasAttribute('colspan')) return;
-        tds.forEach((td, idx) => {
-          td.style.textAlign = 'center';
-          td.style.whiteSpace = 'nowrap';
-          if (ths[idx]) td.setAttribute('data-label', ths[idx].textContent.trim());
-          td.textContent = normalizeCellValue(td.textContent);
-        });
-        while (tr.children.length < colCount) {
-          const emptyTd = document.createElement('td');
-          emptyTd.textContent = '—';
-          emptyTd.style.textAlign = 'center';
-          emptyTd.style.whiteSpace = 'nowrap';
-          tr.appendChild(emptyTd);
-        }
-      });
-    });
-  }
-  document.addEventListener('DOMContentLoaded', () => {
-    alignTables();
-    const obs = new MutationObserver(() => alignTables());
-    obs.observe(document.body, { childList: true, subtree: true });
-  });
-  window.addEventListener('load', alignTables);
-})();
-</script>
-
 </body>
 </html>
