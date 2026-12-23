@@ -146,7 +146,7 @@
     <section id="eaTeacherPanel" class="hidden mx-4 sm:mx-auto w-auto max-w-4xl rounded-2xl border border-violet-200 bg-violet-50 p-4 mt-4 space-y-3">
  <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><div class="flex gap-2"><button type="button" onclick="closeEATeacherPanel()" class="text-xs font-bold rounded-lg border bg-white px-2 py-1">إغلاق ✕</button></div></div>
  <p id="eaTeacherStatus" role="status" class="text-xs font-bold text-violet-900">المساءلات تتصل تلقائياً بالجهاز المعتمد.</p>
- <div id="eaTeacherLogin" class="hidden rounded-lg bg-white border p-3 space-y-2"><p class="text-xs font-bold">اعتماد هذا الجهاز لأول مرة</p><p class="text-xs">أرسل رمز جهازك للمسؤول لاعتماده. لا تحتاج إلى بريد أو كلمة مرور.</p><input id="eaTeacherDeviceCode" readonly aria-label="رمز تعريف جهاز المعلم" dir="ltr" class="w-full border rounded-lg p-2 font-mono text-xs" onclick="this.select()"><button type="button" onclick="copyEATeacherDeviceCode()" class="border rounded-lg px-3 py-2 text-xs">نسخ رمز الجهاز</button> <button type="button" onclick="eaTeacherConnect()" class="bg-violet-700 rounded-lg px-3 py-2 text-white text-xs font-bold">تحديث</button></div>
+ <div id="eaTeacherLogin" class="hidden rounded-lg bg-white border p-3 space-y-2"><p id="eaTeacherRequestNote" class="text-xs font-bold">جارٍ إرسال طلب الاتصال تلقائياً…</p><button type="button" onclick="eaTeacherConnect()" class="bg-violet-700 rounded-lg px-3 py-2 text-white text-xs font-bold">تحديث</button></div>
  <div id="eaTeacherList" class="space-y-3"></div></section>
  <style>#eaTeacherList td,#eaTeacherList th{border:1px solid #cbd5e1;padding:5px;text-align:center}</style>
     <main id="pubTeacherContent" class="flex-1 mx-auto w-full max-w-4xl p-4 sm:p-5 space-y-4"></main>
@@ -670,7 +670,7 @@
 <script>
 // Electronic accountability: access is enforced by Firestore security rules.
 const EA = (() => {
-  const COL='huduri_accountability_v1', ACCESS='huduri_accountability_access_v1', CONFIG='huduri_accountability_config_v1';
+  const COL='huduri_accountability_v1', ACCESS='huduri_accountability_access_v1', CONFIG='huduri_accountability_config_v1', REQUESTS='huduri_accountability_requests_v1';
   // Separate persisted device credentials for the two portal roles.
   const appName='huduriEA_teacher_device_v1';
   const app=()=>firebase.apps.find(a=>a.name===appName)||firebase.initializeApp(FIREBASE_CONFIG,appName);
@@ -689,6 +689,30 @@ const EA = (() => {
       return (await a.signInAnonymously()).user;
     })();
     try{return await devicePending;}finally{devicePending=null;}
+  }
+  async function requestDevice(kind,teacherId=''){
+    const user=await device();
+    const existing=await db().collection(ACCESS).doc(user.uid).get({source:'server'});
+    if(existing.exists){
+      const a=existing.data();
+      if(a.role===kind&&(kind==='admin'||String(a.teacherId)===String(teacherId)))return 'approved';
+      throw new Error('هذا الجهاز معتمد لحساب آخر. راجع المسؤول.');
+    }
+    const ref=db().collection(REQUESTS).doc(user.uid);
+    const old=await ref.get({source:'server'});
+    if(old.exists){
+      const r=old.data();
+      if(r.role===kind&&String(r.teacherId)===String(teacherId))return 'pending';
+      throw new Error('يوجد طلب اعتماد سابق لهذا الجهاز. راجع المسؤول.');
+    }
+    try{
+      await ref.set({role:kind,teacherId:String(teacherId),createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    }catch(e){
+      // Another tab may have created the same request while this awaited.
+      const snap=await ref.get({source:'server'});
+      if(!snap.exists||snap.data().role!==kind||String(snap.data().teacherId)!==String(teacherId))throw e;
+    }
+    return 'pending';
   }
   async function unlinkDevice(){
     const a=auth();await a.signOut();
@@ -712,7 +736,7 @@ const EA = (() => {
     const rows=Array.isArray(r.rows)?r.rows:[];
     return '<div class="overflow-x-auto"><table style="border-collapse:collapse;width:100%;font-size:12px;min-width:340px"><thead><tr style="background:#e6f5f0"><th>اليوم</th><th>التاريخ</th><th>تأخر</th><th>انصراف</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+esc(x.day)+'</td><td><span dir="ltr">'+esc(x.greg)+' &nbsp; '+esc(x.hijri)+'</span></td><td>'+esc(x.late)+'</td><td>'+esc(x.early)+'</td></tr>').join('')+'</tbody></table></div><p class="mt-2 text-xs font-bold">مجموع الدقائق: '+rows.reduce((n,x)=>n+Number(x.late||0)+Number(x.early||0),0)+'</p>';
   }
-  return {COL,ACCESS,CONFIG,db,auth,device,unlinkDevice,esc,ts,err,role,table};
+  return {COL,ACCESS,CONFIG,REQUESTS,db,auth,device,requestDevice,unlinkDevice,esc,ts,err,role,table};
 })();
 
 let eaTeacherUnsub=null, eaTeacherAccessUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0, eaTeacherVerified=false, eaTeacherSnapshotKey="";
@@ -757,7 +781,7 @@ async function eaTeacherConnect(){
   eaTeacherAccessUnsub=EA.db().collection(EA.ACCESS).doc(user.uid).onSnapshot(snap=>{
     if(gen!==eaTeacherGeneration||snap.metadata.fromCache)return;
     if(!snap.exists||snap.data().role!=='teacher'||String(snap.data().teacherId)!==teacherId){
-      eaTeacherStop();eaTeacherStatus('تغير اعتماد الجهاز. افتح المساءلات ثم اضغط تحديث.');eaT('eaTeacherLogin').classList.remove('hidden');eaT('eaTeacherDeviceCode').value=user.uid;
+      eaTeacherStop();eaTeacherStatus('تغير اعتماد الجهاز. افتح المساءلات ثم اضغط تحديث.');eaT('eaTeacherLogin').classList.remove('hidden');eaT('eaTeacherRequestNote').textContent='تغير اعتماد الجهاز. اضغط تحديث الاتصال.';
     }
   });
   eaTeacherStatus('متصل — ستظهر المساءلات الجديدة تلقائياً.');
@@ -771,21 +795,22 @@ async function eaTeacherConnect(){
     updateEATeacherAlert();
   },e=>{if(gen===eaTeacherGeneration){eaTeacherStop();eaTeacherStatus(EA.err(e));eaT('eaTeacherLogin').classList.remove('hidden');}});
  }catch(e){if(gen===eaTeacherGeneration){
-   const uid=EA.auth().currentUser?.uid||'';
-   eaT('eaTeacherDeviceCode').value=uid;
-   eaT('eaTeacherLogin').classList.toggle('hidden',!uid);
-   eaTeacherStatus(EA.err(e));
-   if(uid&&e.code==='ea/not-approved'){
-    eaTeacherAccessUnsub=EA.db().collection(EA.ACCESS).doc(uid).onSnapshot(snap=>{
-     if(gen!==eaTeacherGeneration||snap.metadata.fromCache||!snap.exists)return;
-     const a=snap.data();if(a.role==='teacher'&&String(a.teacherId)===teacherId)eaTeacherConnect();
-    },()=>{});
+   eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus(EA.err(e));
+   eaT('eaTeacherRequestNote').textContent='تعذر الاتصال.';
+   if(e.code==='ea/not-approved'){
+    try{
+      const result=await EA.requestDevice('teacher',teacherId);
+      if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
+      if(result==='approved'){eaTeacherConnect();return;}
+      eaT('eaTeacherRequestNote').textContent='تم إرسال طلب التفعيل تلقائياً للمسؤول. ستظهر المساءلات بعد اعتماده دون أي رمز أو كلمة مرور.';
+      const uid=EA.auth().currentUser.uid;
+      eaTeacherAccessUnsub=EA.db().collection(EA.ACCESS).doc(uid).onSnapshot(snap=>{
+       if(gen!==eaTeacherGeneration||snap.metadata.fromCache||!snap.exists)return;
+       const a=snap.data();if(a.role==='teacher'&&String(a.teacherId)===teacherId)eaTeacherConnect();
+      },()=>{});
+    }catch(err){if(gen===eaTeacherGeneration)eaT('eaTeacherRequestNote').textContent=EA.err(err);}
    }
  }}
-}
-async function copyEATeacherDeviceCode(){
- const field=eaT('eaTeacherDeviceCode');field.select();
- try{await navigator.clipboard.writeText(field.value);eaTeacherStatus('تم نسخ رمز الجهاز. أرسله للمسؤول لاعتماده.');}catch(_){eaTeacherStatus('حدد الرمز وانسخه.');}
 }
 function renderEATeacher(){
  const list=eaT('eaTeacherList');
