@@ -16,6 +16,7 @@
   <!-- مكتبات Firebase (Cloud Firestore) للقراءة فقط من سحابة aomar1 -->
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 
   <script>
     tailwind.config = {
@@ -136,6 +137,12 @@
       </div>
     </header>
 
+<section id="eaTeacherPanel" class="mx-4 sm:mx-auto w-auto max-w-4xl rounded-2xl border border-violet-200 bg-violet-50 p-4 mt-4 space-y-3">
+ <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><button type="button" onclick="eaTeacherLogout()" class="text-xs rounded-lg border bg-white px-2 py-1">خروج من حساب المساءلات</button></div>
+ <p id="eaTeacherStatus" role="status" class="text-xs font-bold text-violet-900">سجّل الدخول بحساب المساءلات المخصص لك.</p>
+ <form id="eaTeacherLogin" onsubmit="eaTeacherLogin(event)" class="rounded-lg bg-white border p-3 space-y-2"><label class="text-xs font-bold block">البريد الإلكتروني<input id="eaTeacherEmail" type="email" autocomplete="username" required class="block w-full rounded-lg border p-2" dir="ltr"></label><label class="text-xs font-bold block">كلمة المرور<input id="eaTeacherPass" type="password" autocomplete="current-password" required class="block w-full rounded-lg border p-2" dir="ltr"></label><button id="eaTeacherLoginBtn" class="bg-violet-700 rounded-lg px-4 py-2 text-white text-xs font-bold">دخول لعرض المساءلات والإفادة</button></form>
+ <div id="eaTeacherList" class="space-y-3"></div></section>
+ <style>#eaTeacherList td,#eaTeacherList th{border:1px solid #cbd5e1;padding:5px;text-align:center}</style>
     <main id="pubTeacherContent" class="flex-1 mx-auto w-full max-w-4xl p-4 sm:p-5 space-y-4"></main>
 
     <footer class="border-t border-slate-200 bg-white px-4 py-3 text-center text-[10px] text-slate-500">
@@ -590,9 +597,11 @@
       errEl.classList.add('hidden');
       activeTeacherId = idVal;
       renderTeacherReport(entry);
+      eaTeacherConnect();
     }
 
     function logoutTeacher() {
+      eaTeacherLogout();
       activeTeacherId = '';
       document.getElementById('teacherIdInput').value = '';
       document.getElementById('reportView').classList.add('hidden');
@@ -651,5 +660,95 @@
 
     initCloud();
   </script>
+<script>
+// Electronic accountability: access is enforced by Firestore security rules.
+const EA = (() => {
+  const COL='huduri_accountability_v1', ACCESS='huduri_accountability_access_v1', CONFIG='huduri_accountability_config_v1';
+  const db=()=>firebase.firestore(), auth=()=>firebase.auth();
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const ts=v=>v?.toDate ? v.toDate().toLocaleString('ar-SA-u-ca-gregory-nu-latn',{timeZone:'Asia/Riyadh'}) : '—';
+  const err=e=>e?.code==='permission-denied'?'لا توجد صلاحية أو لم تُفعّل قواعد حماية المساءلة.':e?.code?.startsWith('auth/')?'تعذر تسجيل الدخول؛ تحقق من حساب المساءلات وكلمة المرور.':String(e?.message||'تعذر الاتصال بالخادم. أعد المحاولة.');
+  async function role(kind,teacherId='') {
+    const user=auth().currentUser;
+    if(!user) throw new Error('سجّل الدخول بحساب المساءلات أولاً.');
+    const ready=await db().collection(CONFIG).doc('v1').get({source:'server'});
+    if(!ready.exists||ready.data().enabled!==true) throw new Error('خدمة المساءلات الإلكترونية غير مفعّلة بعد. راجع مسؤول النظام.');
+    const access=await db().collection(ACCESS).doc(user.uid).get({source:'server'});
+    const a=access.data();
+    if(!access.exists||a.role!==kind||(kind==='teacher'&&String(a.teacherId)!==String(teacherId))) throw new Error('الحساب غير مخوّل لهذه الصفحة أو لهذا المعلم.');
+    return {user,a};
+  }
+  async function login(email,password) {
+    await auth().setPersistence(firebase.auth.Auth.Persistence.SESSION);
+    return auth().signInWithEmailAndPassword(email,password);
+  }
+  function table(r) {
+    const rows=Array.isArray(r.rows)?r.rows:[];
+    return '<div class="overflow-x-auto"><table style="border-collapse:collapse;width:100%;font-size:12px;min-width:340px"><thead><tr style="background:#e6f5f0"><th>اليوم</th><th>التاريخ</th><th>تأخر</th><th>انصراف</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+esc(x.day)+'</td><td><span dir="ltr">'+esc(x.greg)+' &nbsp; '+esc(x.hijri)+'</span></td><td>'+esc(x.late)+'</td><td>'+esc(x.early)+'</td></tr>').join('')+'</tbody></table></div><p class="mt-2 text-xs font-bold">مجموع الدقائق: '+rows.reduce((n,x)=>n+Number(x.late||0)+Number(x.early||0),0)+'</p>';
+  }
+  return {COL,ACCESS,CONFIG,db,auth,esc,ts,err,role,login,table};
+})();
+
+let eaTeacherUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0;
+const eaT=id=>document.getElementById(id);
+function eaTeacherStatus(msg){eaT('eaTeacherStatus').textContent=msg;}
+function eaTeacherStop(){
+ ++eaTeacherGeneration;if(eaTeacherUnsub){eaTeacherUnsub();eaTeacherUnsub=null;}eaTeacherRecords=[];eaT('eaTeacherList').replaceChildren();
+}
+function eaTeacherLogout(){eaTeacherStop();eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus('سجّل الدخول بحساب المساءلات.');try{EA.auth().signOut().catch(()=>{});}catch(_){}}
+async function eaTeacherConnect(){
+ eaTeacherStop();let gen=eaTeacherGeneration;const teacherId=activeTeacherId;
+ if(!teacherId)return;
+ eaT('eaTeacherLogin').classList.add('hidden');eaTeacherStatus('جارٍ التحقق من الحساب…');
+ try{
+  await EA.role('teacher',teacherId);
+  if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
+  eaTeacherStatus('متصل — ستظهر المساءلات الجديدة تلقائياً.');
+  eaTeacherUnsub=EA.db().collection(EA.COL).where('teacherId','==',teacherId).onSnapshot({includeMetadataChanges:true},snap=>{
+    if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
+    if(snap.metadata.fromCache){eaTeacherStatus('بانتظار اتصال الخادم…');return;}
+    eaTeacherRecords=snap.docs.map(d=>({key:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));renderEATeacher();
+  },e=>{if(gen===eaTeacherGeneration){eaTeacherStop();eaTeacherStatus(EA.err(e));eaT('eaTeacherLogin').classList.remove('hidden');}});
+ }catch(e){if(gen===eaTeacherGeneration){eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus(EA.err(e));}}
+}
+async function eaTeacherLogin(e){
+ e.preventDefault();const b=eaT('eaTeacherLoginBtn');b.disabled=true;
+ try{await EA.login(eaT('eaTeacherEmail').value.trim(),eaT('eaTeacherPass').value);eaT('eaTeacherPass').value='';await eaTeacherConnect();}
+ catch(err){eaTeacherStatus(EA.err(err));}finally{b.disabled=false;}
+}
+function renderEATeacher(){
+ const list=eaT('eaTeacherList'), draft=new Map([...list.querySelectorAll('textarea[data-ea]')].map(t=>[t.dataset.ea,t.value]));
+ list.replaceChildren();const pending=eaTeacherRecords.filter(r=>r.status==='sent').length;
+ eaTeacherStatus('مساءلات بانتظار الإفادة: '+pending+' | مكتملة: '+(eaTeacherRecords.length-pending));
+ if(!eaTeacherRecords.length){list.textContent='لا توجد لديك مساءلات إلكترونية.';return;}
+ for(const r of eaTeacherRecords){
+  const c=document.createElement('article');c.className='rounded-xl border border-slate-200 bg-white p-3 space-y-2';
+  c.innerHTML='<div class="flex justify-between gap-2"><strong>مساءلة عن التأخر والانصراف</strong><span class="text-xs font-bold '+(r.status==='completed'?'text-emerald-700':'text-amber-700')+'">'+(r.status==='completed'?'مكتملة':'بانتظار إفادتك')+'</span></div><p class="text-xs text-slate-600">تاريخ الإرسال: '+EA.esc(EA.ts(r.createdAt))+'</p><p class="text-xs">نأمل توضيح أسباب التأخر أو الانصراف المبكر الموضحة أدناه:</p>'+EA.table(r);
+  if(r.status==='completed'){const box=document.createElement('div');box.className='bg-emerald-50 rounded-lg p-3';box.innerHTML='<strong>إفادتك المحفوظة:</strong><p style="white-space:pre-wrap;overflow-wrap:anywhere">'+EA.esc(r.response)+'</p><small>وقت الحفظ: '+EA.esc(EA.ts(r.respondedAt))+'</small>';c.append(box);}
+  else{
+   const t=document.createElement('textarea');t.rows=4;t.maxLength=2000;t.dataset.ea=r.key;t.placeholder='اكتب إفادتك هنا…';t.setAttribute('aria-label','إفادة المعلم');t.className='w-full rounded-lg border border-slate-300 p-3 text-sm';t.value=draft.get(r.key)||'';
+   const b=document.createElement('button');b.type='button';b.className='rounded-lg bg-huduri-700 px-4 py-2 text-white font-bold text-xs';b.textContent='حفظ الإفادة وإرسالها للمسؤول';b.onclick=()=>saveEATeacher(r.key,t,b);c.append(t,b);
+  }
+  list.append(c);
+ }
+}
+async function saveEATeacher(key,field,button){
+ const response=field.value.trim();if(!response){eaTeacherStatus('اكتب إفادتك قبل الحفظ.');field.focus();return;}
+ if(response.length>2000){eaTeacherStatus('الإفادة طويلة جداً. الحد 2000 حرف.');return;}
+ if(!confirm('حفظ الإفادة وإرسالها للمسؤول؟ لن تتمكن من تعديلها بعد الإرسال.'))return;
+ const id=activeTeacherId;button.disabled=true;eaTeacherStatus('جارٍ حفظ الإفادة…');
+ try{
+  const {user}=await EA.role('teacher',id);if(id!==activeTeacherId)throw new Error('تغير المعلم الحالي.');
+  const ref=EA.db().collection(EA.COL).doc(key);
+  await EA.db().runTransaction(async tx=>{
+   const snap=await tx.get(ref),r=snap.data();
+   if(!snap.exists||r.teacherId!==id||r.status!=='sent')throw new Error('المساءلة ليست متاحة للحفظ أو سبق الرد عليها.');
+   tx.update(ref,{response,status:'completed',respondedAt:firebase.firestore.FieldValue.serverTimestamp(),respondedBy:user.uid});
+  });
+  eaTeacherStatus('تم حفظ الإفادة وإرسالها للمسؤول بنجاح.');
+ }catch(e){eaTeacherStatus(EA.err(e));}finally{button.disabled=false;}
+}
+
+</script>
 </body>
 </html>
