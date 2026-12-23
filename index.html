@@ -144,9 +144,9 @@
     <span id="eaTeacherAlertText" class="text-sm font-extrabold text-amber-900"></span><button onclick="openEATeacherPanel()" class="shrink-0 rounded-lg bg-amber-500 text-slate-900 font-bold text-xs px-3 py-2">فتح المساءلة</button>
     </div>
     <section id="eaTeacherPanel" class="hidden mx-4 sm:mx-auto w-auto max-w-4xl rounded-2xl border border-violet-200 bg-violet-50 p-4 mt-4 space-y-3">
- <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><div class="flex gap-2"><button type="button" onclick="eaTeacherLogout()" class="text-xs rounded-lg border bg-white px-2 py-1">خروج من الحساب</button><button type="button" onclick="closeEATeacherPanel()" class="text-xs font-bold rounded-lg border bg-white px-2 py-1">إغلاق ✕</button></div></div>
- <p id="eaTeacherStatus" role="status" class="text-xs font-bold text-violet-900">سجّل الدخول بحساب المساءلات المخصص لك.</p>
- <form id="eaTeacherLogin" onsubmit="eaTeacherLogin(event)" class="rounded-lg bg-white border p-3 space-y-2"><label class="text-xs font-bold block">البريد الإلكتروني<input id="eaTeacherEmail" type="email" autocomplete="username" required class="block w-full rounded-lg border p-2" dir="ltr"></label><label class="text-xs font-bold block">كلمة المرور<input id="eaTeacherPass" type="password" autocomplete="current-password" required class="block w-full rounded-lg border p-2" dir="ltr"></label><button id="eaTeacherLoginBtn" class="bg-violet-700 rounded-lg px-4 py-2 text-white text-xs font-bold">دخول لعرض المساءلات والإفادة</button></form>
+ <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><div class="flex gap-2"><button type="button" onclick="closeEATeacherPanel()" class="text-xs font-bold rounded-lg border bg-white px-2 py-1">إغلاق ✕</button></div></div>
+ <p id="eaTeacherStatus" role="status" class="text-xs font-bold text-violet-900">المساءلات تتصل تلقائياً بالجهاز المعتمد.</p>
+ <div id="eaTeacherLogin" class="hidden rounded-lg bg-white border p-3 space-y-2"><p class="text-xs font-bold">اعتماد هذا الجهاز لأول مرة</p><p class="text-xs">أرسل رمز جهازك للمسؤول لاعتماده. لا تحتاج إلى بريد أو كلمة مرور.</p><input id="eaTeacherDeviceCode" readonly aria-label="رمز تعريف جهاز المعلم" dir="ltr" class="w-full border rounded-lg p-2 font-mono text-xs" onclick="this.select()"><button type="button" onclick="copyEATeacherDeviceCode()" class="border rounded-lg px-3 py-2 text-xs">نسخ رمز الجهاز</button> <button type="button" onclick="eaTeacherConnect()" class="bg-violet-700 rounded-lg px-3 py-2 text-white text-xs font-bold">تحديث</button></div>
  <div id="eaTeacherList" class="space-y-3"></div></section>
  <style>#eaTeacherList td,#eaTeacherList th{border:1px solid #cbd5e1;padding:5px;text-align:center}</style>
     <main id="pubTeacherContent" class="flex-1 mx-auto w-full max-w-4xl p-4 sm:p-5 space-y-4"></main>
@@ -671,32 +671,51 @@
 // Electronic accountability: access is enforced by Firestore security rules.
 const EA = (() => {
   const COL='huduri_accountability_v1', ACCESS='huduri_accountability_access_v1', CONFIG='huduri_accountability_config_v1';
-  const db=()=>firebase.firestore(), auth=()=>firebase.auth();
+  // Separate persisted device credentials for the two portal roles.
+  const appName='huduriEA_teacher_device_v1';
+  const app=()=>firebase.apps.find(a=>a.name===appName)||firebase.initializeApp(FIREBASE_CONFIG,appName);
+  const db=()=>app().firestore(), auth=()=>app().auth();
+  let devicePending=null;
+  async function device(){
+    if(devicePending)return devicePending;
+    devicePending=(async()=>{
+      const a=auth();
+      await new Promise((resolve,reject)=>{
+        let unsubscribe;
+        unsubscribe=a.onAuthStateChanged(()=>{Promise.resolve().then(()=>unsubscribe?.());resolve();},reject);
+      });
+      await a.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+      if(a.currentUser)return a.currentUser;
+      return (await a.signInAnonymously()).user;
+    })();
+    try{return await devicePending;}finally{devicePending=null;}
+  }
+  async function unlinkDevice(){
+    const a=auth();await a.signOut();
+  }
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const ts=v=>v?.toDate ? v.toDate().toLocaleString('ar-SA-u-ca-gregory-nu-latn',{timeZone:'Asia/Riyadh'}) : '—';
-  const err=e=>e?.code==='permission-denied'?'لا توجد صلاحية أو لم تُفعّل قواعد حماية المساءلة.':e?.code?.startsWith('auth/')?'تعذر تسجيل الدخول؛ تحقق من حساب المساءلات وكلمة المرور.':String(e?.message||'تعذر الاتصال بالخادم. أعد المحاولة.');
+  const err=e=>e?.code==='permission-denied'?'لا توجد صلاحية أو لم تُفعّل قواعد حماية المساءلة.':e?.code==='auth/operation-not-allowed'?'فعّل خيار Anonymous في Firebase مرة واحدة.':e?.code?.startsWith('auth/')?'تعذر تفعيل اتصال الجهاز بالسحابة. أعد المحاولة.':String(e?.message||'تعذر الاتصال بالخادم. أعد المحاولة.');
   async function role(kind,teacherId='') {
-    const user=auth().currentUser;
-    if(!user) throw new Error('سجّل الدخول بحساب المساءلات أولاً.');
+    const user=await device();
     const ready=await db().collection(CONFIG).doc('v1').get({source:'server'});
     if(!ready.exists||ready.data().enabled!==true) throw new Error('خدمة المساءلات الإلكترونية غير مفعّلة بعد. راجع مسؤول النظام.');
     const access=await db().collection(ACCESS).doc(user.uid).get({source:'server'});
     const a=access.data();
-    if(!access.exists||a.role!==kind||(kind==='teacher'&&String(a.teacherId)!==String(teacherId))) throw new Error('الحساب غير مخوّل لهذه الصفحة أو لهذا المعلم.');
+    if(!access.exists||a.role!==kind||(kind==='teacher'&&String(a.teacherId)!==String(teacherId))) {
+      const e=new Error(kind==='admin'?'اعتمد جهاز المسؤول مرة واحدة في Firebase.':'يحتاج هذا الجهاز إلى اعتماد من المسؤول مرة واحدة.');
+      e.code='ea/not-approved';throw e;
+    }
     return {user,a};
-  }
-  async function login(email,password) {
-    await auth().setPersistence(firebase.auth.Auth.Persistence.SESSION);
-    return auth().signInWithEmailAndPassword(email,password);
   }
   function table(r) {
     const rows=Array.isArray(r.rows)?r.rows:[];
     return '<div class="overflow-x-auto"><table style="border-collapse:collapse;width:100%;font-size:12px;min-width:340px"><thead><tr style="background:#e6f5f0"><th>اليوم</th><th>التاريخ</th><th>تأخر</th><th>انصراف</th></tr></thead><tbody>'+rows.map(x=>'<tr><td>'+esc(x.day)+'</td><td><span dir="ltr">'+esc(x.greg)+' &nbsp; '+esc(x.hijri)+'</span></td><td>'+esc(x.late)+'</td><td>'+esc(x.early)+'</td></tr>').join('')+'</tbody></table></div><p class="mt-2 text-xs font-bold">مجموع الدقائق: '+rows.reduce((n,x)=>n+Number(x.late||0)+Number(x.early||0),0)+'</p>';
   }
-  return {COL,ACCESS,CONFIG,db,auth,esc,ts,err,role,login,table};
+  return {COL,ACCESS,CONFIG,db,auth,device,unlinkDevice,esc,ts,err,role,table};
 })();
 
-let eaTeacherUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0, eaTeacherVerified=false, eaTeacherSnapshotKey="";
+let eaTeacherUnsub=null, eaTeacherAccessUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0, eaTeacherVerified=false, eaTeacherSnapshotKey="";
 const eaT=id=>document.getElementById(id);
 function eaTeacherStatus(msg){eaT('eaTeacherStatus').textContent=msg;}
 function updateEATeacherAlert(){
@@ -723,18 +742,24 @@ async function awaitEAAuthReady(){
 }
 
 function eaTeacherStop(){
- ++eaTeacherGeneration;if(eaTeacherUnsub){eaTeacherUnsub();eaTeacherUnsub=null;}eaTeacherRecords=[];eaTeacherVerified=false;eaTeacherSnapshotKey='';eaT('eaTeacherList').replaceChildren();updateEATeacherAlert();
+ ++eaTeacherGeneration;if(eaTeacherAccessUnsub){eaTeacherAccessUnsub();eaTeacherAccessUnsub=null;}if(eaTeacherUnsub){eaTeacherUnsub();eaTeacherUnsub=null;}eaTeacherRecords=[];eaTeacherVerified=false;eaTeacherSnapshotKey='';eaT('eaTeacherList').replaceChildren();updateEATeacherAlert();
 }
-function eaTeacherLogout(){eaTeacherStop();closeEATeacherPanel();eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus('سجّل الدخول بحساب المساءلات.');try{EA.auth().signOut().catch(()=>{});}catch(_){}}
+function eaTeacherLogout(){eaTeacherStop();closeEATeacherPanel();eaT('eaTeacherLogin').classList.add('hidden');eaTeacherStatus('المساءلات تتصل تلقائياً بالجهاز المعتمد.');}
 async function eaTeacherConnect(){
  eaTeacherStop();let gen=eaTeacherGeneration;const teacherId=activeTeacherId;
  if(!teacherId)return;
- eaT('eaTeacherLogin').classList.add('hidden');eaTeacherStatus('جارٍ التحقق من الحساب…');
+ eaT('eaTeacherLogin').classList.add('hidden');eaTeacherStatus('جارٍ الاتصال تلقائياً…');
  try{
-  await awaitEAAuthReady();
+  await EA.device();
   if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
-  await EA.role('teacher',teacherId);
+  const {user}=await EA.role('teacher',teacherId);
   if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
+  eaTeacherAccessUnsub=EA.db().collection(EA.ACCESS).doc(user.uid).onSnapshot(snap=>{
+    if(gen!==eaTeacherGeneration||snap.metadata.fromCache)return;
+    if(!snap.exists||snap.data().role!=='teacher'||String(snap.data().teacherId)!==teacherId){
+      eaTeacherStop();eaTeacherStatus('تغير اعتماد الجهاز. افتح المساءلات ثم اضغط تحديث.');eaT('eaTeacherLogin').classList.remove('hidden');eaT('eaTeacherDeviceCode').value=user.uid;
+    }
+  });
   eaTeacherStatus('متصل — ستظهر المساءلات الجديدة تلقائياً.');
   eaTeacherUnsub=EA.db().collection(EA.COL).where('teacherId','==',teacherId).onSnapshot({includeMetadataChanges:true},snap=>{
     if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
@@ -745,12 +770,22 @@ async function eaTeacherConnect(){
     if(signature!==eaTeacherSnapshotKey){eaTeacherSnapshotKey=signature;eaTeacherRecords=records;renderEATeacher();}
     updateEATeacherAlert();
   },e=>{if(gen===eaTeacherGeneration){eaTeacherStop();eaTeacherStatus(EA.err(e));eaT('eaTeacherLogin').classList.remove('hidden');}});
- }catch(e){if(gen===eaTeacherGeneration){eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus(EA.err(e));}}
+ }catch(e){if(gen===eaTeacherGeneration){
+   const uid=EA.auth().currentUser?.uid||'';
+   eaT('eaTeacherDeviceCode').value=uid;
+   eaT('eaTeacherLogin').classList.toggle('hidden',!uid);
+   eaTeacherStatus(EA.err(e));
+   if(uid&&e.code==='ea/not-approved'){
+    eaTeacherAccessUnsub=EA.db().collection(EA.ACCESS).doc(uid).onSnapshot(snap=>{
+     if(gen!==eaTeacherGeneration||snap.metadata.fromCache||!snap.exists)return;
+     const a=snap.data();if(a.role==='teacher'&&String(a.teacherId)===teacherId)eaTeacherConnect();
+    },()=>{});
+   }
+ }}
 }
-async function eaTeacherLogin(e){
- e.preventDefault();const b=eaT('eaTeacherLoginBtn');b.disabled=true;
- try{await EA.login(eaT('eaTeacherEmail').value.trim(),eaT('eaTeacherPass').value);eaT('eaTeacherPass').value='';await eaTeacherConnect();}
- catch(err){eaTeacherStatus(EA.err(err));}finally{b.disabled=false;}
+async function copyEATeacherDeviceCode(){
+ const field=eaT('eaTeacherDeviceCode');field.select();
+ try{await navigator.clipboard.writeText(field.value);eaTeacherStatus('تم نسخ رمز الجهاز. أرسله للمسؤول لاعتماده.');}catch(_){eaTeacherStatus('حدد الرمز وانسخه.');}
 }
 function renderEATeacher(){
  const list=eaT('eaTeacherList');
