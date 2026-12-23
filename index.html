@@ -219,16 +219,30 @@
       return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
     }
 
-    function getShiftForDay(dayObj) {
-      const sys = SCHEDULE_PRESETS[cloudState.settings.scheduleSystem || 'winter'] || SCHEDULE_PRESETS.winter;
-      let isTueWedThu = false;
-      if (dayObj?.dayKey && /^\d{4}-\d{2}-\d{2}$/.test(dayObj.dayKey)) {
-        const dow = new Date(`${dayObj.dayKey}T12:00:00`).getDay();
-        if (dow === 2 || dow === 3 || dow === 4) isTueWedThu = true;
+    function validScheduleTime(value) { return typeof value==='string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value); }
+    function readScheduleProfiles(settings) {
+      const result={};
+      for(const [key,preset] of Object.entries(SCHEDULE_PRESETS)){
+        const saved=settings?.scheduleProfiles?.[key];
+        const pair=(group,defaultEnd)=>{
+          const p=saved?.[group];
+          return validScheduleTime(p?.start)&&validScheduleTime(p?.end)&&p.end>p.start
+            ? {start:p.start,end:p.end} : {start:preset.start,end:defaultEnd};
+        };
+        result[key]={sunMon:pair('sunMon',preset.endSunMon),tueThu:pair('tueThu',preset.endTueWedThu)};
       }
-      return { start: sys.start, end: isTueWedThu ? sys.endTueWedThu : sys.endSunMon };
+      return result;
     }
-
+    function resolveScheduledDay(settings,dayKey,systemKey=null){
+      const wanted=systemKey||settings?.scheduleSystem||'winter';
+      const season=Object.hasOwn(SCHEDULE_PRESETS,wanted)?wanted:'winter';
+      const dow=/^\d{4}-\d{2}-\d{2}$/.test(dayKey||'')?new Date(dayKey+'T12:00:00').getDay():0;
+      const shortDays=dow>=2&&dow<=4;
+      const p=readScheduleProfiles(settings)[season][shortDays?'tueThu':'sunMon'];
+      return {...p,systemKey:season,dayGroupLabel:shortDays?'ثلاثاء/أربعاء/خميس':'أحد/اثنين'};
+    }
+    function getShiftForDay(dayObj){return resolveScheduledDay(cloudState.settings,dayObj?.dayKey);}
+    
     function computeMetrics(rec, dayObj) {
       const shift = getShiftForDay(dayObj);
       const shiftStartMin = timeToMins(shift.start) ?? 405;
@@ -237,41 +251,79 @@
       const officialDuration = Math.max(0, shiftEndMin - shiftStartMin);
 
       if (!rec || rec.status !== 'present') {
-        return { isPresent: false, lateMin: 0, earlyMin: 0, permMin: 0, effectiveTotalMin: 0, actualWorkMin: 0, disciplinePct: 0, shiftStartMin, shiftEndMin };
+        return { isPresent: false, lateMin: 0, earlyMin: 0, rawLateMin: 0, rawEarlyMin: 0, permMin: 0, permEstimated: false, permDisplayRange: '', netLateMin: 0, netEarlyMin: 0, rawTotalMin: 0, effectiveTotalMin: 0, stayMin: 0, actualWorkMin: 0, disciplinePct: 0, hasMismatch: false, mismatchNote: '', missingCheckOut: false, shiftStartMin, shiftEndMin, officialDuration };
       }
 
       const inMin = timeToMins(rec.checkIn);
       const outMin = timeToMins(rec.checkOut);
-      let lateMin = inMin !== null ? Math.max(0, inMin - (shiftStartMin + grace)) : 0;
-      let earlyMin = outMin !== null ? Math.max(0, shiftEndMin - outMin) : 0;
+      const missingCheckOut = inMin !== null && outMin === null;
 
-      if (cloudState.settings.calcMode === 'pdf_first' && !rec.manualOverride) {
-        if (typeof rec.pdfLate === 'number') lateMin = rec.pdfLate;
-        if (typeof rec.pdfEarly === 'number') earlyMin = rec.pdfEarly;
+      const mathLate = inMin !== null ? Math.max(0, inMin - (shiftStartMin + grace)) : 0;
+      const mathEarly = outMin !== null ? Math.max(0, shiftEndMin - outMin) : 0;
+
+      let hasMismatch = false;
+      const mismatchParts = [];
+      if (inMin !== null && typeof rec.pdfLate === 'number' && Math.abs(rec.pdfLate - mathLate) > 0 && grace === 0 && !rec.manualOverride) {
+        hasMismatch = true; mismatchParts.push(`التأخر (PDF: ${minsToHHMM(rec.pdfLate)} / محسوب: ${minsToHHMM(mathLate)})`);
+      }
+      if (outMin !== null && typeof rec.pdfEarly === 'number' && Math.abs(rec.pdfEarly - mathEarly) > 0 && !rec.manualOverride) {
+        hasMismatch = true; mismatchParts.push(`مبكر (PDF: ${minsToHHMM(rec.pdfEarly)} / محسوب: ${minsToHHMM(mathEarly)})`);
       }
 
-      let permMin = 0;
+      let lateMin = mathLate, earlyMin = mathEarly;
+      if (cloudState.settings.calcMode === 'pdf_first' && !rec.manualOverride) {
+        if (typeof rec.pdfLate === 'number' && (rec.pdfLate > 0 || inMin === null)) lateMin = rec.pdfLate;
+        if (typeof rec.pdfEarly === 'number' && (rec.pdfEarly > 0 || outMin === null)) earlyMin = rec.pdfEarly;
+      }
+      if (earlyMin === 0 && outMin === null && typeof rec.pdfEarly === 'number' && rec.pdfEarly > 0) {
+        earlyMin = rec.pdfEarly;
+      }
+      if (lateMin === 0 && inMin === null && typeof rec.pdfLate === 'number' && rec.pdfLate > 0) {
+        lateMin = rec.pdfLate;
+      }
+
+      let permMin = 0, permEstimated = false, permDisplayRange = '';
       if (rec.hasPermission) {
         const pf = timeToMins(rec.permFrom), pt = timeToMins(rec.permTo);
-        if (rec.permMinsOverride !== null && rec.permMinsOverride !== undefined && rec.permMinsOverride !== '') {
+        if (rec.permMinsOverride !== null && rec.permMinsOverride !== undefined && rec.permMinsOverride !== '' && !isNaN(Number(rec.permMinsOverride))) {
           permMin = Math.max(0, parseInt(rec.permMinsOverride, 10));
+          if (pf !== null && pt !== null) permDisplayRange = `${minsToHHMM(pf)} → ${minsToHHMM(pt)}`;
         } else if (pf !== null && pt !== null && pt > pf) {
-          permMin = pt - pf;
+          permMin = pt - pf; permDisplayRange = `${minsToHHMM(pf)} → ${minsToHHMM(pt)}`;
         } else if (earlyMin > 0 && (!lateMin || earlyMin >= lateMin)) {
-          permMin = earlyMin;
+          permMin = earlyMin; permEstimated = true;
+          if (outMin !== null) permDisplayRange = `${minsToHHMM(outMin)} → ${minsToHHMM(shiftEndMin)}`;
         } else if (lateMin > 0) {
-          permMin = lateMin;
+          permMin = lateMin; permEstimated = true;
+          if (inMin !== null) permDisplayRange = `${minsToHHMM(shiftStartMin)} → ${minsToHHMM(inMin)}`;
         }
       }
 
-      const effectiveTotalMin = lateMin + earlyMin;
-      let actualWorkMin = 0;
+      let netLateMin = lateMin, netEarlyMin = earlyMin;
+      if (cloudState.settings.permMode === 'deduct' && rec.hasPermission && !permEstimated && permMin > 0) {
+        const pf = timeToMins(rec.permFrom), pt = timeToMins(rec.permTo);
+        if (pf !== null && pt !== null && pt > pf) {
+          if (inMin !== null && inMin > shiftStartMin) netLateMin = Math.max(0, lateMin - Math.max(0, Math.min(inMin, pt) - Math.max(shiftStartMin, pf)));
+          if (outMin !== null && outMin < shiftEndMin) netEarlyMin = Math.max(0, earlyMin - Math.max(0, Math.min(shiftEndMin, pt) - Math.max(outMin, pf)));
+        } else if (!rec.permIsMidday) {
+          let rem = permMin;
+          const cutEarly = Math.min(netEarlyMin, rem); netEarlyMin -= cutEarly; rem -= cutEarly;
+          netLateMin -= Math.min(netLateMin, rem);
+        }
+      } else if (cloudState.settings.permMode === 'deduct' && rec.hasPermission && permEstimated && permMin > 0) {
+        if (earlyMin > 0 && earlyMin >= lateMin) netEarlyMin = 0; else if (lateMin > 0) netLateMin = 0;
+      }
+
+      const rawTotalMin = lateMin + earlyMin;
+      const effectiveTotalMin = cloudState.settings.permMode === 'deduct' ? (netLateMin + netEarlyMin) : rawTotalMin;
+      let stayMin = 0, actualWorkMin = 0;
       if (inMin !== null && outMin !== null && outMin > inMin) {
-        actualWorkMin = Math.max(0, (outMin - inMin) - (rec.hasPermission && rec.permIsMidday ? permMin : 0));
+        stayMin = outMin - inMin;
+        actualWorkMin = Math.max(0, stayMin - (rec.hasPermission && rec.permIsMidday ? permMin : 0));
       }
       const disciplinePct = officialDuration > 0 ? Math.max(0, Math.min(100, Math.round(((officialDuration - effectiveTotalMin) / officialDuration) * 100))) : 100;
 
-      return { isPresent: true, lateMin, earlyMin, permMin, effectiveTotalMin, actualWorkMin, disciplinePct, shiftStartMin, shiftEndMin };
+      return { isPresent: true, lateMin: cloudState.settings.permMode === 'deduct' ? netLateMin : lateMin, earlyMin: cloudState.settings.permMode === 'deduct' ? netEarlyMin : earlyMin, rawLateMin: lateMin, rawEarlyMin: earlyMin, permMin, permEstimated, permDisplayRange, netLateMin, netEarlyMin, rawTotalMin, effectiveTotalMin, stayMin, actualWorkMin, disciplinePct, hasMismatch, mismatchNote: mismatchParts.join(' | '), missingCheckOut, shiftStartMin, shiftEndMin, officialDuration };
     }
 
     function buildTeacherReportData(teacherId) {
