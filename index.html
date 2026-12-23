@@ -127,6 +127,9 @@
           <p id="pubTeacherMeta" class="text-xs text-emerald-100 mt-0.5"></p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button id="eaTeacherNotificationBtn" type="button" onclick="openEATeacherPanel()" aria-expanded="false" aria-controls="eaTeacherPanel" class="inline-flex items-center gap-2 rounded-xl bg-white text-violet-900 px-3.5 py-2 text-xs font-extrabold shadow-sm">
+            🔔 المساءلات <span id="eaHeaderCount" class="rounded-full bg-violet-100 px-2 py-0.5">—</span>
+          </button>
           <button id="pubPrintBtn" class="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 px-3.5 py-2 text-xs font-bold text-slate-900 shadow-sm transition cursor-pointer">
             🖨️ طباعة الإفادة
           </button>
@@ -137,8 +140,11 @@
       </div>
     </header>
 
-<section id="eaTeacherPanel" class="mx-4 sm:mx-auto w-auto max-w-4xl rounded-2xl border border-violet-200 bg-violet-50 p-4 mt-4 space-y-3">
- <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><button type="button" onclick="eaTeacherLogout()" class="text-xs rounded-lg border bg-white px-2 py-1">خروج من حساب المساءلات</button></div>
+<div id="eaTeacherAlert" class="hidden mx-4 sm:mx-auto w-auto max-w-4xl mt-4 rounded-2xl border border-amber-300 bg-amber-50 p-3 flex items-center justify-between gap-3" aria-live="polite">
+    <span id="eaTeacherAlertText" class="text-sm font-extrabold text-amber-900"></span><button onclick="openEATeacherPanel()" class="shrink-0 rounded-lg bg-amber-500 text-slate-900 font-bold text-xs px-3 py-2">فتح المساءلة</button>
+    </div>
+    <section id="eaTeacherPanel" class="hidden mx-4 sm:mx-auto w-auto max-w-4xl rounded-2xl border border-violet-200 bg-violet-50 p-4 mt-4 space-y-3">
+ <div class="flex items-center justify-between gap-2"><h2 class="font-extrabold text-violet-950">📄 مساءلاتي الإلكترونية</h2><div class="flex gap-2"><button type="button" onclick="eaTeacherLogout()" class="text-xs rounded-lg border bg-white px-2 py-1">خروج من الحساب</button><button type="button" onclick="closeEATeacherPanel()" class="text-xs font-bold rounded-lg border bg-white px-2 py-1">إغلاق ✕</button></div></div>
  <p id="eaTeacherStatus" role="status" class="text-xs font-bold text-violet-900">سجّل الدخول بحساب المساءلات المخصص لك.</p>
  <form id="eaTeacherLogin" onsubmit="eaTeacherLogin(event)" class="rounded-lg bg-white border p-3 space-y-2"><label class="text-xs font-bold block">البريد الإلكتروني<input id="eaTeacherEmail" type="email" autocomplete="username" required class="block w-full rounded-lg border p-2" dir="ltr"></label><label class="text-xs font-bold block">كلمة المرور<input id="eaTeacherPass" type="password" autocomplete="current-password" required class="block w-full rounded-lg border p-2" dir="ltr"></label><button id="eaTeacherLoginBtn" class="bg-violet-700 rounded-lg px-4 py-2 text-white text-xs font-bold">دخول لعرض المساءلات والإفادة</button></form>
  <div id="eaTeacherList" class="space-y-3"></div></section>
@@ -597,6 +603,7 @@
       errEl.classList.add('hidden');
       activeTeacherId = idVal;
       renderTeacherReport(entry);
+      closeEATeacherPanel();
       eaTeacherConnect();
     }
 
@@ -689,25 +696,54 @@ const EA = (() => {
   return {COL,ACCESS,CONFIG,db,auth,esc,ts,err,role,login,table};
 })();
 
-let eaTeacherUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0;
+let eaTeacherUnsub=null, eaTeacherRecords=[], eaTeacherGeneration=0, eaTeacherVerified=false, eaTeacherSnapshotKey="";
 const eaT=id=>document.getElementById(id);
 function eaTeacherStatus(msg){eaT('eaTeacherStatus').textContent=msg;}
-function eaTeacherStop(){
- ++eaTeacherGeneration;if(eaTeacherUnsub){eaTeacherUnsub();eaTeacherUnsub=null;}eaTeacherRecords=[];eaT('eaTeacherList').replaceChildren();
+function updateEATeacherAlert(){
+ const known=eaTeacherVerified, count=eaTeacherRecords.filter(r=>r.status==='sent').length;
+ eaT('eaHeaderCount').textContent=known?String(count):'—';
+ eaT('eaHeaderCount').className='rounded-full px-2 py-0.5 '+(known&&count?'bg-rose-600 text-white':'bg-violet-100 text-violet-900');
+ eaT('eaTeacherAlert').classList.toggle('hidden',!known||count===0);
+ eaT('eaTeacherAlertText').textContent=count===1?'لديك مساءلة جديدة بانتظار إفادتك':'لديك '+count+' مساءلات بانتظار إفادتك';
 }
-function eaTeacherLogout(){eaTeacherStop();eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus('سجّل الدخول بحساب المساءلات.');try{EA.auth().signOut().catch(()=>{});}catch(_){}}
+function openEATeacherPanel(){
+ const panel=eaT('eaTeacherPanel');panel.classList.remove('hidden');eaT('eaTeacherNotificationBtn').setAttribute('aria-expanded','true');
+ if(eaTeacherVerified){
+  const pending=[...eaT('eaTeacherList').querySelectorAll('details[data-pending="true"]')];
+  if(pending.length===1)pending[0].open=true;
+ }
+ panel.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function closeEATeacherPanel(){
+ eaT('eaTeacherPanel').classList.add('hidden');eaT('eaTeacherNotificationBtn').setAttribute('aria-expanded','false');
+}
+async function awaitEAAuthReady(){
+ const a=EA.auth();
+ await new Promise((resolve,reject)=>{let stop;const ready=()=>{if(stop)stop();resolve();};stop=a.onAuthStateChanged(ready,reject);});
+}
+
+function eaTeacherStop(){
+ ++eaTeacherGeneration;if(eaTeacherUnsub){eaTeacherUnsub();eaTeacherUnsub=null;}eaTeacherRecords=[];eaTeacherVerified=false;eaTeacherSnapshotKey='';eaT('eaTeacherList').replaceChildren();updateEATeacherAlert();
+}
+function eaTeacherLogout(){eaTeacherStop();closeEATeacherPanel();eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus('سجّل الدخول بحساب المساءلات.');try{EA.auth().signOut().catch(()=>{});}catch(_){}}
 async function eaTeacherConnect(){
  eaTeacherStop();let gen=eaTeacherGeneration;const teacherId=activeTeacherId;
  if(!teacherId)return;
  eaT('eaTeacherLogin').classList.add('hidden');eaTeacherStatus('جارٍ التحقق من الحساب…');
  try{
+  await awaitEAAuthReady();
+  if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
   await EA.role('teacher',teacherId);
   if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
   eaTeacherStatus('متصل — ستظهر المساءلات الجديدة تلقائياً.');
   eaTeacherUnsub=EA.db().collection(EA.COL).where('teacherId','==',teacherId).onSnapshot({includeMetadataChanges:true},snap=>{
     if(gen!==eaTeacherGeneration||teacherId!==activeTeacherId)return;
     if(snap.metadata.fromCache){eaTeacherStatus('بانتظار اتصال الخادم…');return;}
-    eaTeacherRecords=snap.docs.map(d=>({key:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));renderEATeacher();
+    const records=snap.docs.map(d=>({key:d.id,...d.data()})).sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+    const signature=JSON.stringify(records);
+    eaTeacherVerified=true;
+    if(signature!==eaTeacherSnapshotKey){eaTeacherSnapshotKey=signature;eaTeacherRecords=records;renderEATeacher();}
+    updateEATeacherAlert();
   },e=>{if(gen===eaTeacherGeneration){eaTeacherStop();eaTeacherStatus(EA.err(e));eaT('eaTeacherLogin').classList.remove('hidden');}});
  }catch(e){if(gen===eaTeacherGeneration){eaT('eaTeacherLogin').classList.remove('hidden');eaTeacherStatus(EA.err(e));}}
 }
@@ -717,20 +753,32 @@ async function eaTeacherLogin(e){
  catch(err){eaTeacherStatus(EA.err(err));}finally{b.disabled=false;}
 }
 function renderEATeacher(){
- const list=eaT('eaTeacherList'), draft=new Map([...list.querySelectorAll('textarea[data-ea]')].map(t=>[t.dataset.ea,t.value]));
- list.replaceChildren();const pending=eaTeacherRecords.filter(r=>r.status==='sent').length;
+ const list=eaT('eaTeacherList');
+ const draft=new Map([...list.querySelectorAll('textarea[data-ea]')].map(t=>[t.dataset.ea,t.value]));
+ const opened=new Set([...list.querySelectorAll('details[open]')].map(d=>d.dataset.key));
+ list.replaceChildren();
+ const pending=eaTeacherRecords.filter(r=>r.status==='sent').length;
  eaTeacherStatus('مساءلات بانتظار الإفادة: '+pending+' | مكتملة: '+(eaTeacherRecords.length-pending));
  if(!eaTeacherRecords.length){list.textContent='لا توجد لديك مساءلات إلكترونية.';return;}
  for(const r of eaTeacherRecords){
-  const c=document.createElement('article');c.className='rounded-xl border border-slate-200 bg-white p-3 space-y-2';
-  c.innerHTML='<div class="flex justify-between gap-2"><strong>مساءلة عن التأخر والانصراف</strong><span class="text-xs font-bold '+(r.status==='completed'?'text-emerald-700':'text-amber-700')+'">'+(r.status==='completed'?'مكتملة':'بانتظار إفادتك')+'</span></div><p class="text-xs text-slate-600">تاريخ الإرسال: '+EA.esc(EA.ts(r.createdAt))+'</p><p class="text-xs">نأمل توضيح أسباب التأخر أو الانصراف المبكر الموضحة أدناه:</p>'+EA.table(r);
-  if(r.status==='completed'){const box=document.createElement('div');box.className='bg-emerald-50 rounded-lg p-3';box.innerHTML='<strong>إفادتك المحفوظة:</strong><p style="white-space:pre-wrap;overflow-wrap:anywhere">'+EA.esc(r.response)+'</p><small>وقت الحفظ: '+EA.esc(EA.ts(r.respondedAt))+'</small>';c.append(box);}
-  else{
-   const t=document.createElement('textarea');t.rows=4;t.maxLength=2000;t.dataset.ea=r.key;t.placeholder='اكتب إفادتك هنا…';t.setAttribute('aria-label','إفادة المعلم');t.className='w-full rounded-lg border border-slate-300 p-3 text-sm';t.value=draft.get(r.key)||'';
-   const b=document.createElement('button');b.type='button';b.className='rounded-lg bg-huduri-700 px-4 py-2 text-white font-bold text-xs';b.textContent='حفظ الإفادة وإرسالها للمسؤول';b.onclick=()=>saveEATeacher(r.key,t,b);c.append(t,b);
+  const completed=r.status==='completed';
+  const card=document.createElement('details');card.dataset.key=r.key;card.dataset.pending=String(!completed);
+  card.className='rounded-xl border border-slate-200 bg-white overflow-hidden';
+  card.open=opened.has(r.key);
+  const summary=document.createElement('summary');summary.className='cursor-pointer p-3 font-bold text-sm';
+  summary.innerHTML='مساءلة عن التأخر والانصراف <span class="float-left text-xs rounded-full px-2 py-1 '+(completed?'bg-emerald-100 text-emerald-800':'bg-amber-100 text-amber-900')+'">'+(completed?'مكتملة':'بانتظار إفادتك')+'</span><p class="mt-1 text-xs text-slate-500">'+EA.esc(EA.ts(r.createdAt))+'</p>';
+  const c=document.createElement('article');c.className='border-t border-slate-200 p-3 space-y-3';
+  c.innerHTML='<header class="text-center border-b border-slate-300 pb-2"><p class="text-xs">المملكة العربية السعودية — وزارة التعليم</p><p class="text-xs">'+EA.esc(r.school)+'</p><h3 class="font-extrabold text-violet-900 mt-1">مساءلة</h3></header><div class="grid sm:grid-cols-2 gap-2 text-xs"><p><b>اسم المعلم:</b> '+EA.esc(r.teacherName)+'</p><p><b>تاريخ المساءلة:</b> '+EA.esc(r.headerDate||EA.ts(r.createdAt))+'</p></div><p class="text-xs leading-relaxed">السلام عليكم ورحمة الله وبركاته، وبعد: لوحظ تأخركم من بداية العمل أو انصرافكم قبل نهايته، حسب الجدول التالي:</p>'+EA.table(r)+'<p class="text-xs font-bold">عليه نأمل توضيح أسباب ذلك.</p>';
+  if(completed){
+   const box=document.createElement('div');box.className='bg-emerald-50 rounded-lg p-3';box.innerHTML='<strong>إفادتك المحفوظة</strong><p class="mt-2" style="white-space:pre-wrap;overflow-wrap:anywhere">'+EA.esc(r.response)+'</p><small>وقت الحفظ: '+EA.esc(EA.ts(r.respondedAt))+'</small><p class="mt-1 text-xs font-bold text-emerald-800">تم إرسال الإفادة للمسؤول وحفظ المساءلة في سجلك.</p>';c.append(box);
+  }else{
+   const l=document.createElement('label');l.className='block font-bold text-xs';l.textContent='إفادة المعلم';
+   const field=document.createElement('textarea');field.rows=4;field.maxLength=2000;field.dataset.ea=r.key;field.placeholder='اكتب أسباب التأخر أو الانصراف هنا…';field.setAttribute('aria-label','إفادة المعلم');field.className='block w-full rounded-lg border border-slate-300 p-3 text-sm font-normal mt-1';field.value=draft.get(r.key)||'';l.append(field);
+   const b=document.createElement('button');b.type='button';b.className='rounded-lg bg-huduri-700 px-4 py-2 text-white font-bold text-xs disabled:opacity-50';b.textContent='حفظ وإرسال الإفادة للمسؤول';b.onclick=()=>saveEATeacher(r.key,field,b);c.append(l,b);
   }
-  list.append(c);
+  card.append(summary,c);list.append(card);
  }
+ updateEATeacherAlert();
 }
 async function saveEATeacher(key,field,button){
  const response=field.value.trim();if(!response){eaTeacherStatus('اكتب إفادتك قبل الحفظ.');field.focus();return;}
